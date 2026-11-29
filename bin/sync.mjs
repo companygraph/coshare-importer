@@ -10,13 +10,15 @@
 // - an artifact whose page is gone is deleted.
 // A page whose digest the tenant already holds is left alone, and so is the commit it was last
 // written at. Before the pages, the schemas: a type the tenant lacks is imported and published; a
-// type whose schema changed takes a new version, since a published schema cannot change in place.
+// type whose schema changed, its purpose and writing rules included, takes a new version, since a
+// published schema cannot change in place.
 // The version is bumped by the segment the unit's version moved, or by a patch where only the
 // mapping changed; its attributes are changed in the draft, it is published over the previous
 // version, which CoShare deprecates, and the type's artifacts are migrated to it one by one. The previous version is left
 // deprecated: archiving it removes the artifacts migrated from it (seen 2026-11-28). Every page of
 // such a type is then written again. A type the instance no longer has, or one with a
 // draft or a review left over, stops the sync.
+// Last, every artifact not yet ACTIVE is released: an import lands one in DRAFT.
 // Writes the bundles it compared to --out, by default <instance>/dist/coshare, so bin/verify.mjs
 // can read the tenant against them, and sync-log.json beside them.
 import fs from "node:fs";
@@ -70,7 +72,8 @@ for (const s of r.schemas) {
   const attrs = await cs.attributes(live.coshareUUID);
   const plan = attributePlan(s, attrs, typesOf);
   const groups = groupPlan(s, await cs.groups(live.coshareUUID));
-  const differences = [...schemaDifferences(s, attrs, typesOf), ...groups.added.map((n) => `${s.coshareType} group ${n} is new`), ...groups.removed.map((n) => `${s.coshareType} group ${n} is gone`), ...groups.changed.map((c) => `${s.coshareType} group ${c.name}: ${c.what.join(", ")} differ`)];
+  const guidance = await cs.guidance(live.coshareUUID);
+  const differences = [...schemaDifferences(s, attrs, typesOf), ...["cosharePurpose", "coshareWritingRules"].filter((k) => (guidance[k] ?? null) !== (s[k] ?? null)).map((k) => `${s.coshareType} ${k} differs`), ...groups.added.map((n) => `${s.coshareType} group ${n} is new`), ...groups.removed.map((n) => `${s.coshareType} group ${n} is gone`), ...groups.changed.map((c) => `${s.coshareType} group ${c.name}: ${c.what.join(", ")} differ`)];
   if (differences.length) versioned.push({ s, live, plan, differences });
 }
 step("schemas", { compared: r.schemas.length, new: added.map((s) => s.coshareType), newVersion: versioned.map((v) => `${v.s.coshareType} ${v.live.coshareVersion} +${bumpOf(v.live.coshareVersion, v.s.coshareVersion)}`), blocked });
@@ -123,9 +126,10 @@ for (const { s, live, plan } of versioned) {
     await edit("POST", g ? `/schemas/${draft}/groups/${draftGroups.get(g).coshareUUID}/attributes${k}` : `/schemas/${draft}/attributes${k}`, body(n), `add ${n}${g ? ` in ${g}` : ""}`);
   }
   for (const n of gp.removed) await edit("DELETE", `/schemas/${draft}/groups/${draftGroups.get(n).coshareUUID}${k}`, undefined, `remove group ${n}`);
-  // The description names the unit's version and the commit; a draft takes it with its version kept.
+  // The description names the unit's version and the commit; a draft takes it, the purpose and
+  // the writing rules with its version kept.
   const d = (await cs.call("GET", `/schemas/${draft}`)).json;
-  if (d) { const e = await cs.call("PUT", `/schemas/${draft}?keepVersion=true`, { ...Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith("_"))), coshareDescription: s.coshareDescription }); if (!e.ok) fail(`${s.coshareType}: description`, e.text); }
+  if (d) { const e = await cs.call("PUT", `/schemas/${draft}?keepVersion=true`, { ...Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith("_"))), coshareDescription: s.coshareDescription, cosharePurpose: s.cosharePurpose, coshareWritingRules: s.coshareWritingRules }); if (!e.ok) fail(`${s.coshareType}: description and guidance`, e.text); }
   if (!ok) continue;
   for (const t of ["submit-review", "publish"]) { const y = await cs.transition(draft, t); if (!y.ok) { ok = false; fail(`${t} ${s.coshareType} ${made.json.coshareVersion}`, y.text); break; } }
   if (!ok) continue;
@@ -197,6 +201,18 @@ if (!cs.dry) {
   t.stillWaiting = waiting.length;
 }
 step("written", t);
+
+// Every artifact not yet ACTIVE released: one just imported, and one a migration left behind.
+const released = { released: 0, failed: 0 };
+for (const [type, schema] of byType) {
+  if (cs.dry) break;
+  for (const a of await idsOf(type, "coshareUUID coshareState")) {
+    if (a.coshareState === "ACTIVE") continue;
+    const res = await cs.release(schema.coshareTypeUUID, a.coshareUUID, a.coshareState);
+    if (res.ok) released.released++; else { released.failed++; fail(`release ${type} ${a.coshareUUID}`, res.text); }
+  }
+}
+step("released", released);
 
 log.finishedAt = new Date().toISOString();
 fs.writeFileSync(path.join(out, cs.dry ? "sync-plan.json" : "sync-log.json"), JSON.stringify(log, null, 2));
