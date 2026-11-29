@@ -171,3 +171,13 @@ test("each section is a group in the page's order, its links beside its text, an
   assert.equal(d.attributes.decided, "2026-11-01");
   assert.ok(linksOf(d, "bears_on").length === 4, "a grouped reference lost its links");
 });
+
+test("a schema's Purpose and Writing rules are its two guidance fields, as written, and not in its description", () => {
+  const decision = convert(root).schemas.find((s) => s.coshareType === "cg_decision");
+  const file = fs.readFileSync(path.join(root, "meta", "core", "decision-schema.md"), "utf8");
+  const section = (h) => file.split(/^## /m).find((x) => x.startsWith(`${h}\n`)).slice(h.length + 1).trim();
+  assert.equal(decision.cosharePurpose, section("Purpose"));
+  assert.equal(decision.coshareWritingRules, section("Writing rules"));
+  assert.match(decision.coshareWritingRules, /^- /m, "the writing rules lost their Markdown");
+  assert.ok(!decision.coshareDescription.includes(section("Purpose").slice(0, 60)), "the description still carries the purpose");
+});

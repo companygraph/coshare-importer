@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // COSHARE_JWT=… node bin/verify.mjs <bundles dir>
 //
-// Reads the tenant back and compares it with the bundles: each type's published schema and its
-// version, which is the unit's or, after a change of the importer's mapping, a later patch of it;
-// every attribute and its classification; every reference's target types, each at its current
-// version; every artifact and its page; every link with every property and no link more; and the
-// integrity report. Exits 1 on any difference.
+// Reads the tenant back and compares it with the bundles: each type's published schema, its
+// purpose and writing rules, and its version, which is the unit's or, after a change of the
+// importer's mapping, a later patch of it; every attribute and its classification; every
+// reference's target types, each at its current version; every artifact, released, and its page;
+// every link with every property and no link more; and the integrity report. Exits 1 on any
+// difference.
 import fs from "node:fs";
 import path from "node:path";
 import { client } from "../lib/coshare.mjs";
@@ -26,6 +27,10 @@ for (const s of S) {
   const r = byType.get(s.coshareType);
   if (!r) problems.push(`schema ${s.coshareType}: no published version`);
   else if (!versionHolds(r.coshareVersion, s.coshareVersion)) problems.push(`schema ${s.coshareType}: ${r.coshareVersion}, sent ${s.coshareVersion}`);
+  if (!r) continue;
+  // The guidance for whoever writes a record, as written in the schema's two sections.
+  const g = await cs.guidance(r.coshareUUID);
+  for (const k of ["cosharePurpose", "coshareWritingRules"]) if ((g[k] ?? null) !== (s[k] ?? null)) problems.push(`schema ${s.coshareType}: ${k} ${g[k] === null ? "missing" : "differs from the bundle's"}`);
 }
 for (const s of remote) if (["DRAFT", "REVIEW"].includes(s.coshareState)) problems.push(`schema ${s.coshareType}: a version in ${s.coshareState}`);
 for (const t of byType.keys()) if (!S.some((s) => s.coshareType === t)) problems.push(`schema ${t} is not in the bundle`);
@@ -66,7 +71,7 @@ console.log(`references: ${targeted} of ${references} with every target as sent`
 const lists = (await cs.graphql("{ coshareSchemas(first: 500) { items { type listField } } }")).data.coshareSchemas.items;
 // Every value of every artifact as sent, read over GraphQL, which holds the plain attributes.
 const sameValue = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null) || (typeof y === "string" && typeof x === "string" && x.slice(0, 10) === y && /^\d{4}-\d\d-\d\d$/.test(y));
-let artifacts = 0, values = 0, exactValues = 0;
+let artifacts = 0, values = 0, exactValues = 0, active = 0;
 for (const s of S) {
   const field = lists.find((m) => m.type === s.coshareType)?.listField;
   // A grouped value is read under its group, as GraphQL nests it.
@@ -75,7 +80,7 @@ for (const s of S) {
   const inGroups = (s.groups ?? []).map((g) => [g.coshareName, g.attributes.filter((a) => a.coshareType !== "REFERENCE").map((a) => a.coshareName)]).filter(([, n]) => n.length);
   const fields = [...top, ...inGroups.map(([g, n]) => `${g} { ${n.join(" ")} }`)].join(" ");
   const at = (o, a) => (a.group ? o?.[a.group]?.[a.coshareName] : o?.[a.coshareName]);
-  const answer = field ? await cs.graphql(`{ ${field}(first: 5000) { coshareUUID ${fields} } }`) : null;
+  const answer = field ? await cs.graphql(`{ ${field}(first: 5000) { coshareUUID coshareState ${fields} } }`) : null;
   // A refused query is a difference of its own: the tenant's schema does not have the fields the bundle names.
   if (answer?.errors?.length) { problems.push(`artifacts of ${s.coshareType}: CoShare refused the query for their values: ${answer.errors[0].message.slice(0, 160)}`); continue; }
   const held = new Map((answer?.data?.[field] ?? []).map((a) => [a.coshareUUID, a]));
@@ -83,11 +88,12 @@ for (const s of S) {
   for (const a of A.filter((a) => a.coshareType === s.coshareType)) {
     const h = held.get(a.coshareUUID);
     if (!h) { problems.push(`artifact ${addressOf(a)} missing`); continue; }
+    if (h.coshareState === "ACTIVE") active++; else problems.push(`artifact ${addressOf(a)}: ${h.coshareState}, not released`);
     for (const x of plain) { values++; if (sameValue(at(h, x), at(a.attributes, x))) exactValues++; else problems.push(`artifact ${addressOf(a)}: ${x.group ? `${x.group}.` : ""}${x.coshareName} differs from the bundle's`); }
   }
   for (const id of held.keys()) if (!A.some((a) => a.coshareUUID === id)) problems.push(`artifact ${id} of ${s.coshareType} is not in the bundle`);
 }
-console.log(`artifacts: ${artifacts} in CoShare, ${A.length} sent; values: ${exactValues} of ${values} as sent`);
+console.log(`artifacts: ${artifacts} in CoShare, ${A.length} sent, ${active} active; values: ${exactValues} of ${values} as sent`);
 
 // Links: each sent link matched to one the tenant holds with the same target and every property
 // equal, so two rows naming one entity need two links; a link left over is one too many.

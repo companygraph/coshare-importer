@@ -5,11 +5,12 @@
 // 1. the schemas, in one import: each keeps the UUID it is sent with, and a reference names every
 //    target by UUID and by type name, so it resolves once its targets are published.
 // 2. each schema is submitted for review and published, then the references are resolved, and
-//    each schema's UUID, version and reference targets are read back.
+//    each schema's UUID, version, purpose, writing rules and reference targets are read back.
 // 3. the artifacts, in chunks of 50, each with its links and their properties. A link whose
 //    target is not in the tenant yet waits for it, by the target's UUID, and is made when the
 //    target arrives, in the same import or a later one.
 // 4. what still waits: every link should have found its target once all artifacts are in.
+// 5. every artifact released: an import lands it in DRAFT, and it is moved on to ACTIVE.
 // Writes load-log.json (load-plan.json on a dry run) beside the bundles.
 import fs from "node:fs";
 import path from "node:path";
@@ -68,6 +69,8 @@ for (const s of wanted) {
   if (x.coshareUUID !== s.coshareUUID) problems.push(`UUID ${x.coshareUUID}, sent ${s.coshareUUID}`);
   if (x.coshareVersion !== s.coshareVersion) problems.push(`version ${x.coshareVersion}, sent ${s.coshareVersion}`);
   if (x.coshareState !== "PUBLISHED") problems.push(x.coshareState);
+  const guidance = await cs.guidance(x.coshareUUID);
+  for (const k of ["cosharePurpose", "coshareWritingRules"]) if ((guidance[k] ?? null) !== (s[k] ?? null)) problems.push(`${k} ${guidance[k] === null ? "missing" : "differs"}`);
   const live = new Map((await cs.attributes(x.coshareUUID)).map((a) => [a.coshareName, a]));
   for (const a of flatAttributes(s)) if (!live.has(a.coshareName) || (live.get(a.coshareName).group ?? null) !== a.group) problems.push(`${a.coshareName} ${live.has(a.coshareName) ? `in group ${live.get(a.coshareName).group}, sent ${a.group}` : "missing"}`);
   for (const a of flatAttributes(s).filter((a) => a.coshareType === "REFERENCE")) {
@@ -80,9 +83,10 @@ step("schemas read back", { asSent: held, of: wanted.length });
 
 // 3. artifacts
 const selected = artifactsIn.filter((a) => pick(a.coshareType));
-const exists = async (a) => { const s = byType.get(a.coshareType); return s ? (await cs.call("GET", `/schemas/${s.coshareTypeUUID}/artifacts/${a.coshareUUID}`)).status === 200 : false; };
-const present = new Set();
-for (const a of selected) if (await exists(a)) present.add(a.coshareUUID);
+// The state of each artifact the tenant already holds, null for one it does not.
+const stateOf = async (a) => { const s = byType.get(a.coshareType); if (!s) return null; const r = await cs.call("GET", `/schemas/${s.coshareTypeUUID}/artifacts/${a.coshareUUID}`); return r.status === 200 ? r.json?.coshareState ?? "unknown" : null; };
+const present = new Set(), states = new Map();
+for (const a of selected) { const st = await stateOf(a); if (st) { present.add(a.coshareUUID); states.set(a.coshareUUID, st); } }
 const artifactsToImport = selected.filter((a) => !present.has(a.coshareUUID) && (dry || byType.get(a.coshareType)?.coshareState === "PUBLISHED"));
 step("artifacts", { selected: selected.length, alreadyThere: present.size, toImport: artifactsToImport.length, links: artifactsToImport.reduce((n, a) => n + a.references.length, 0) });
 const t = { succeeded: 0, partial: 0, waiting: 0, dropped: 0 };
@@ -92,9 +96,9 @@ for (let i = 0; i < artifactsToImport.length; i += 50) {
   if (r.dry) continue;
   for (const it of r.json?.items ?? []) {
     const a = chunk[it.index];
-    if (it.status === "SUCCESS") { t.succeeded++; continue; }
+    if (it.status === "SUCCESS") { t.succeeded++; states.set(a.coshareUUID, "DRAFT"); continue; }
     if (it.status !== "PARTIAL") { fail(`artifact ${addressOf(a)}`, it.error ?? JSON.stringify(it)); continue; }
-    t.partial++;
+    t.partial++; states.set(a.coshareUUID, "DRAFT");
     // A link that waits for its target is expected here; one that does not wait is lost.
     for (const f of it.failedReferences ?? []) if (f.waiting) t.waiting++; else { t.dropped++; fail(`link ${addressOf(a)}.${f.attribute} → ${f.refLabel}`, f.reason); }
   }
@@ -107,6 +111,17 @@ if (!dry) {
   for (const u of waiting.slice(0, 20)) fail(`link ${u.sourceArtifactId}.${u.attribute} → ${u.refLabel}`, "still waits for its target");
   step("still waiting", { count: waiting.length });
 }
+
+// 5. every artifact released, those already there included
+const released = { released: 0, alreadyActive: 0, failed: 0 };
+for (const a of selected) {
+  const st = states.get(a.coshareUUID);
+  if (!st) continue;
+  if (st === "ACTIVE") { released.alreadyActive++; continue; }
+  const r = await cs.release(byType.get(a.coshareType).coshareTypeUUID, a.coshareUUID, st);
+  if (r.ok) released.released++; else { released.failed++; fail(`release ${addressOf(a)}`, r.text); }
+}
+step("released", released);
 
 log.finishedAt = new Date().toISOString();
 fs.writeFileSync(path.join(dir, dry ? "load-plan.json" : "load-log.json"), JSON.stringify(log, null, 2));
