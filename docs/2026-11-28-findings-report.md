@@ -26,10 +26,10 @@ Four behaviors came to light while the importer was reworked; each is recorded i
 
 | What we saw | What we ask | Status, 2026-11-29 |
 | --- | --- | --- |
-| An `OVERWRITE` import of an artifact that other artifacts link to answers `SUCCESS` and writes nothing; an artifact nothing links to is overwritten | Overwrite it, or refuse it with a reason | Done, by CoShare's word; not tested again |
-| A link sent without `refOriginUUID` to an artifact not yet loaded is lost with `waiting: false`, and `POST /artifacts/resolve-references` does not bring it back | Let such a link wait by `refId`, or say in the answer that it is lost for good | Done, by CoShare's word; not tested again |
+| An `OVERWRITE` import of an artifact that other artifacts link to answers `SUCCESS` and writes nothing; an artifact nothing links to is overwritten | Overwrite it, or refuse it with a reason | Done; tested: the overwrite writes, and a link's label follows the rename |
+| A link sent without `refOriginUUID` to an artifact not yet loaded is lost with `waiting: false`, and `POST /artifacts/resolve-references` does not bring it back | Let such a link wait by `refId`, or say in the answer that it is lost for good | Done; tested: the link waits and is made when its target arrives |
 | `GET /schemas` lists purged schemas beside the current schema of the same type | Leave purged schemas out unless asked for | Done; tested 2026-11-29: after the reset purged 54 schemas, `GET /schemas` listed none of them |
-| A schema walked to `purgable` is listed as `PURGED` although it is not purged: it keeps its UUID, and an import under it is refused as a conflict, until a `purge` after the retention period removes it. Our own cleanup took such schemas for purged | List it as `PURGABLE` until it is purged | In progress: the state machine's state names change with it |
+| A schema walked to `purgable` is listed as `PURGED` although it is not purged: it keeps its UUID, and an import under it is refused as a conflict, until a `purge` after the retention period removes it. Our own cleanup took such schemas for purged | List it as `PURGABLE` until it is purged | Open; tested: still listed as `PURGED`, in the list and by a single `GET` |
 
 A link's label also keeps the target's old name after the target is renamed, which matters only to a reader who sees the label without following the link.
 
@@ -47,11 +47,11 @@ Five more behaviors came to light on the way, the first of them at a cost: archi
 
 | What we saw | What we ask | Status, 2026-11-29 |
 | --- | --- | --- |
-| `decommission` and `archive` of a deprecated version whose artifacts were all migrated to the published version delete those artifacts: they answer 404 and CoShare counts none on either version, and an archived version can only go on to purge | Leave migrated artifacts alone, or refuse to archive a version while its type has artifacts | Under investigation |
-| `POST /schemas/{uuid}/retire`, described as archiving a deprecated schema, refuses one: the state machine does not allow DEPRECATED to ARCHIVED | Let `retire` walk the states it needs, or describe what it takes | Under investigation |
-| The bulk migration refuses to drop an attribute without a mapping, and does not take one stored with `PUT /schemas/{to}/migration-mappings?fromVersionUUID=` although CoShare's validation of it passes; the migration of one artifact drops it without one | One rule for both, and the bulk migration reading the mapping stored for it | Under investigation |
-| An import of a whole schema under the name of a type that exists makes a second type of the same name, beside the first | Refuse it, or make it a version of the type | Under investigation |
-| The integrity report checks deprecated and archived versions as well: 14 references from a type to itself stay pinned to the old version, and the typo heuristic fires once per version. After a purge and a new import of the same type name, it names two versions as the working version | Check the published version only, and move a type's references to itself with the rest | Under investigation |
+| `decommission` and `archive` of a deprecated version whose artifacts were all migrated to the published version delete those artifacts: they answer 404 and CoShare counts none on either version, and an archived version can only go on to purge | Leave migrated artifacts alone, or refuse to archive a version while its type has artifacts | Done; tested: both artifacts and their link stay on the published version |
+| `POST /schemas/{uuid}/retire`, described as archiving a deprecated schema, refuses one: the state machine does not allow DEPRECATED to ARCHIVED | Let `retire` walk the states it needs, or describe what it takes | Done: `retire` is gone from the API |
+| The bulk migration refuses to drop an attribute without a mapping, and does not take one stored with `PUT /schemas/{to}/migration-mappings?fromVersionUUID=` although CoShare's validation of it passes; the migration of one artifact drops it without one | One rule for both, and the bulk migration reading the mapping stored for it | Done; tested: refused without a mapping, and with the stored one both artifacts migrate |
+| An import of a whole schema under the name of a type that exists makes a second type of the same name, beside the first | Refuse it, or make it a version of the type | Done; tested: refused as `SCHEMA_TYPE_EXISTS`, nothing imported, `conflictStrategy=VERSION` offered |
+| The integrity report checks deprecated and archived versions as well: 14 references from a type to itself stay pinned to the old version, and the typo heuristic fires once per version. After a purge and a new import of the same type name, it names two versions as the working version | Check the published version only, and move a type's references to itself with the rest | Done for the pinned references and the two working versions, tested; the typo heuristic per version not tested |
 
 ## Grouped attributes
 
@@ -61,11 +61,11 @@ Publishing a version leaves a type's references to itself on the previous versio
 
 | What we saw | What we ask | Status, 2026-11-29 |
 | --- | --- | --- |
-| A group within a group fails the schema import with "the schema was not created", yet a draft is left behind without a state machine, so that no transition removes it; only a `DELETE` of the schema, after its artifacts, does | Import nested groups, or refuse them leaving nothing behind | Done, by CoShare's word; not tested again |
-| A value sent at the top for a grouped attribute is dropped on import, which answers `SUCCESS`; a `PUT` refuses the same value and says to nest it | Refuse it on import as the `PUT` does | Done, by CoShare's word; not tested again |
-| A grouped reference named as `group.attribute` in `references` is refused as `RELATIONSHIP_TYPE_REQUIRED`, which does not name the cause | Take the group path, or name the cause | Done, by CoShare's word; not tested again |
-| `GET /schemas/{uuid}/attributes` lists only the ungrouped attributes | List every attribute, with the group it is in | Open; tested 2026-11-29: the listing still leaves grouped attributes out. CoShare means to bring attributes and groups together |
-| Throwaway schemas made purgable, which the page lists as purged, kept three types with two working versions and 32 unclassified attributes on the data-quality page, with no fix offered there; purging them removed them | Leave schemas made purgable out of the checks, or point to the purge | Done, by CoShare's word; not tested again |
+| A group within a group fails the schema import with "the schema was not created", yet a draft is left behind without a state machine, so that no transition removes it; only a `DELETE` of the schema, after its artifacts, does | Import nested groups, or refuse them leaving nothing behind | Done; tested: a group within a group imports and publishes, its attributes under `outer.inner` |
+| A value sent at the top for a grouped attribute is dropped on import, which answers `SUCCESS`; a `PUT` refuses the same value and says to nest it | Refuse it on import as the `PUT` does | Done; tested: refused on import as `UNKNOWN_ATTRIBUTE`, saying to nest it |
+| A grouped reference named as `group.attribute` in `references` is refused as `RELATIONSHIP_TYPE_REQUIRED`, which does not name the cause | Take the group path, or name the cause | Done; tested: the link is made |
+| `GET /schemas/{uuid}/attributes` lists only the ungrouped attributes | List every attribute, with the group it is in | Done; tested: every attribute listed, each naming its group |
+| Throwaway schemas made purgable, which the page lists as purged, kept three types with two working versions and 32 unclassified attributes on the data-quality page, with no fix offered there; purging them removed them | Leave schemas made purgable out of the checks, or point to the purge | Done; tested: a schema made purgable shows no issue and no unclassified attribute, where a live one shows three |
 
 ## A clean reload
 
@@ -88,9 +88,9 @@ One more finding, from the same look at the user interface: versions show with t
 
 CoShare took the proposal and rolled it out on 2026-11-29: a schema has purpose and writing rules, in Markdown, editable while it is a draft. The importer now loads each schema's two sections into them, as written, and the description holds only the tagline and where the schema came from. In the same answer CoShare reported the findings of this report done but the purgable part, which waits for renamed state machine states; a changed schema as a new version still under investigation; and grouped attributes done but `GET /schemas/{uuid}/attributes`, which is to list the grouped ones too.
 
-The tables above carry each finding's status by that answer. Two were tested again on 2026-11-29, and the rest stand on CoShare's word until a load exercises them.
+That evening CoShare reported every finding addressed, and each was tested again on throwaway schemas, removed afterwards; the tables above carry what was seen. All hold but one: a schema made purgable is still listed as `PURGED`, which matters only to a clean reload, since the importer's reset purges after the retention period. The typo heuristic was not tested.
 
-The reload on 2026-11-29 turned up three smaller things, none of them a fault. `GET /schemas` leaves the two guidance fields out, so a reader of all schemas makes one call per schema to read them. An import ignores the state an artifact is sent with and lands every artifact in draft, so a loader releases each one after it. There is no bulk transition for artifacts: releasing 460 took 920 calls, two per artifact.
+The reload that morning had turned up three smaller things, none of them a fault, and the same rollout answered all three. `GET /schemas` now carries the two guidance fields with each schema; an import keeps the state an artifact is sent with, where it landed every artifact in draft; and `POST /schemas/{typeUuid}/artifacts/bulk-transition` releases up to 500 artifacts of a type in one call, where releasing 460 had taken 920. The importer now sends artifacts active, and the tenant was reset and loaded again with it: 460 artifacts, all active, with no difference `bin/verify.mjs` can find, and `bin/sync.mjs` finds nothing to do.
 
 ## Open
 
