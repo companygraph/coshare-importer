@@ -86,7 +86,9 @@ CoShare has no place for them. The schema description takes at most 4,000 charac
 
 One more finding, from the same look at the user interface: versions show with the `v` doubled, `vv0.71.0`, and CoShare's own `system_cosharePerson` shows as `vv1.3.2`, so the `v` is added to a version that carries one already.
 
+CoShare took the proposal and rolled it out on 2026-11-29: a schema has purpose and writing rules, in Markdown, editable while it is a draft. The importer now loads each schema's two sections into them, as written, and the description holds only the tagline and where the schema came from. In the same answer CoShare reported the findings of this report done but the purgable part, which waits for renamed state machine states; a changed schema as a new version still under investigation; and grouped attributes done but `GET /schemas/{uuid}/attributes`, which is to list the grouped ones too.
+
 ## Open
 
-- [ ] Propose the schema guidance fields to CoShare, and ask about the fifteen findings above.
+- [x] Propose the schema guidance fields to CoShare, and ask about the fifteen findings above: answered 2026-11-29, as the guidance section records.
 - [ ] Load a second instance, to see what generalizes beyond mental-model; a tenant holds one instance, since the `cg_` prefix names the meta-model.

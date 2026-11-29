@@ -12,7 +12,7 @@ A schema walked to `purgable` is listed as `PURGED`, beside any later schema of 
 
 An attribute takes STRING, TEXT, INTEGER, FLOAT, BOOLEAN, DATE, URL, MAIL, UUID, REFERENCE, FILE or an array of one of them, such as STRING_ARRAY. TEXT holds Markdown, up to 30,000 characters unless a LENGTH rule sets another limit, and the record view renders it; the importer writes prose, whole pages and taglines as TEXT and lists any value over the limit as a loose end. A schema keeps the `coshareVersion` it is imported with. Editing a draft's attribute raises its patch version unless the edit carries `?keepVersion=true`.
 
-A schema goes from draft through review to published: `submit-review`, then `publish`. An artifact path takes the schema's type UUID, `/schemas/{typeUuid}/artifacts/{id}`; a UUID that names no schema answers 404.
+A schema goes from draft through review to published: `submit-review`, then `publish`. It carries its guidance for whoever writes a record in two fields, `cosharePurpose` and `coshareWritingRules`, Markdown of any length the importer has needed, which a bundle import keeps exactly and which a single schema's `GET` returns, while `GET /schemas` leaves them out; like everything else on a published schema they are locked, and a `PATCH` of one is refused with 405. An artifact goes from draft through review to active, `submit-review` then `activate`, at `POST /schemas/{typeUuid}/artifacts/{id}/transition/{action}`, one artifact a call; an import lands every artifact in draft, even one sent as active, so the importer releases each after it. A `PUT` writes an active artifact and leaves it active, and GraphQL lists an artifact's state as `coshareState`. An artifact path takes the schema's type UUID, `/schemas/{typeUuid}/artifacts/{id}`; a UUID that names no schema answers 404.
 
 ## Classification and groups
 
@@ -42,7 +42,7 @@ A deprecated version stays as it is. `decommission` and `archive` of one whose a
 
 ## Removing
 
-An artifact and a draft schema are deleted outright. A published schema is walked out: `deprecate`, `decommission`, `archive`, `purgable` and then `purge`, which CoShare refuses for about a minute after `purgable`. A schema another still references purges like any other.
+An artifact and a draft schema are deleted outright, an active artifact too when the `DELETE` carries `?force=true`. A published schema is walked out: `deprecate`, `decommission`, `archive`, `purgable` and then `purge`, which CoShare refuses for about a minute after `purgable`. A schema another still references purges like any other.
 
 ## The integrity report
 
