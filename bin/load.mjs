@@ -10,7 +10,8 @@
 //    target is not in the tenant yet waits for it, by the target's UUID, and is made when the
 //    target arrives, in the same import or a later one.
 // 4. what still waits: every link should have found its target once all artifacts are in.
-// 5. every artifact released: an import lands it in DRAFT, and it is moved on to ACTIVE.
+// 5. every artifact released: an artifact is sent ACTIVE, and one the tenant holds in DRAFT or
+//    REVIEW, from an earlier load, is moved on to ACTIVE.
 // Writes load-log.json (load-plan.json on a dry run) beside the bundles.
 import fs from "node:fs";
 import path from "node:path";
@@ -69,8 +70,7 @@ for (const s of wanted) {
   if (x.coshareUUID !== s.coshareUUID) problems.push(`UUID ${x.coshareUUID}, sent ${s.coshareUUID}`);
   if (x.coshareVersion !== s.coshareVersion) problems.push(`version ${x.coshareVersion}, sent ${s.coshareVersion}`);
   if (x.coshareState !== "PUBLISHED") problems.push(x.coshareState);
-  const guidance = await cs.guidance(x.coshareUUID);
-  for (const k of ["cosharePurpose", "coshareWritingRules"]) if ((guidance[k] ?? null) !== (s[k] ?? null)) problems.push(`${k} ${guidance[k] === null ? "missing" : "differs"}`);
+  for (const k of ["cosharePurpose", "coshareWritingRules"]) if ((x[k] ?? null) !== (s[k] ?? null)) problems.push(`${k} ${(x[k] ?? null) === null ? "missing" : "differs"}`);
   const live = new Map((await cs.attributes(x.coshareUUID)).map((a) => [a.coshareName, a]));
   for (const a of flatAttributes(s)) if (!live.has(a.coshareName) || (live.get(a.coshareName).group ?? null) !== a.group) problems.push(`${a.coshareName} ${live.has(a.coshareName) ? `in group ${live.get(a.coshareName).group}, sent ${a.group}` : "missing"}`);
   for (const a of flatAttributes(s).filter((a) => a.coshareType === "REFERENCE")) {
@@ -96,9 +96,9 @@ for (let i = 0; i < artifactsToImport.length; i += 50) {
   if (r.dry) continue;
   for (const it of r.json?.items ?? []) {
     const a = chunk[it.index];
-    if (it.status === "SUCCESS") { t.succeeded++; states.set(a.coshareUUID, "DRAFT"); continue; }
+    if (it.status === "SUCCESS") { t.succeeded++; states.set(a.coshareUUID, a.coshareState); continue; }
     if (it.status !== "PARTIAL") { fail(`artifact ${addressOf(a)}`, it.error ?? JSON.stringify(it)); continue; }
-    t.partial++; states.set(a.coshareUUID, "DRAFT");
+    t.partial++; states.set(a.coshareUUID, a.coshareState);
     // A link that waits for its target is expected here; one that does not wait is lost.
     for (const f of it.failedReferences ?? []) if (f.waiting) t.waiting++; else { t.dropped++; fail(`link ${addressOf(a)}.${f.attribute} → ${f.refLabel}`, f.reason); }
   }
@@ -113,13 +113,14 @@ if (!dry) {
 }
 
 // 5. every artifact released, those already there included
+// An import keeps the state an artifact is sent with, so this releases only what an earlier load left.
 const released = { released: 0, alreadyActive: 0, failed: 0 };
-for (const a of selected) {
-  const st = states.get(a.coshareUUID);
-  if (!st) continue;
-  if (st === "ACTIVE") { released.alreadyActive++; continue; }
-  const r = await cs.release(byType.get(a.coshareType).coshareTypeUUID, a.coshareUUID, st);
-  if (r.ok) released.released++; else { released.failed++; fail(`release ${addressOf(a)}`, r.text); }
+for (const [type, list] of Map.groupBy(selected.filter((a) => states.has(a.coshareUUID)), (a) => a.coshareType)) {
+  const held = list.map((a) => ({ id: a.coshareUUID, state: states.get(a.coshareUUID) }));
+  released.alreadyActive += held.filter((a) => a.state === "ACTIVE").length;
+  const r = await cs.release(byType.get(type).coshareTypeUUID, held);
+  released.released += r.released;
+  for (const f of r.failed) { released.failed++; fail(`release ${addressOf(list.find((a) => a.coshareUUID === f.id))}`, f.text); }
 }
 step("released", released);
 

@@ -181,3 +181,7 @@ test("a schema's Purpose and Writing rules are its two guidance fields, as writt
   assert.match(decision.coshareWritingRules, /^- /m, "the writing rules lost their Markdown");
   assert.ok(!decision.coshareDescription.includes(section("Purpose").slice(0, 60)), "the description still carries the purpose");
 });
+
+test("an artifact is sent active, the state CoShare keeps on import", () => {
+  assert.ok(convert(root).artifacts.every((a) => a.coshareState === "ACTIVE"));
+});
