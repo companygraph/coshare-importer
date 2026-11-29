@@ -18,7 +18,7 @@
 // deprecated: archiving it removes the artifacts migrated from it (seen 2026-11-28). Every page of
 // such a type is then written again. A type the instance no longer has, or one with a
 // draft or a review left over, stops the sync.
-// Last, every artifact not yet ACTIVE is released: an import lands one in DRAFT.
+// Last, every artifact not yet ACTIVE is released, as one a migration leaves behind may be.
 // Writes the bundles it compared to --out, by default <instance>/dist/coshare, so bin/verify.mjs
 // can read the tenant against them, and sync-log.json beside them.
 import fs from "node:fs";
@@ -72,8 +72,7 @@ for (const s of r.schemas) {
   const attrs = await cs.attributes(live.coshareUUID);
   const plan = attributePlan(s, attrs, typesOf);
   const groups = groupPlan(s, await cs.groups(live.coshareUUID));
-  const guidance = await cs.guidance(live.coshareUUID);
-  const differences = [...schemaDifferences(s, attrs, typesOf), ...["cosharePurpose", "coshareWritingRules"].filter((k) => (guidance[k] ?? null) !== (s[k] ?? null)).map((k) => `${s.coshareType} ${k} differs`), ...groups.added.map((n) => `${s.coshareType} group ${n} is new`), ...groups.removed.map((n) => `${s.coshareType} group ${n} is gone`), ...groups.changed.map((c) => `${s.coshareType} group ${c.name}: ${c.what.join(", ")} differ`)];
+  const differences = [...schemaDifferences(s, attrs, typesOf), ...["cosharePurpose", "coshareWritingRules"].filter((k) => (live[k] ?? null) !== (s[k] ?? null)).map((k) => `${s.coshareType} ${k} differs`), ...groups.added.map((n) => `${s.coshareType} group ${n} is new`), ...groups.removed.map((n) => `${s.coshareType} group ${n} is gone`), ...groups.changed.map((c) => `${s.coshareType} group ${c.name}: ${c.what.join(", ")} differ`)];
   if (differences.length) versioned.push({ s, live, plan, differences });
 }
 step("schemas", { compared: r.schemas.length, new: added.map((s) => s.coshareType), newVersion: versioned.map((v) => `${v.s.coshareType} ${v.live.coshareVersion} +${bumpOf(v.live.coshareVersion, v.s.coshareVersion)}`), blocked });
@@ -146,8 +145,8 @@ if (versioned.length || added.length) {
   all = (await cs.schemas()).filter((s) => s.coshareType.startsWith("cg_"));
   byType = new Map(all.filter((s) => s.coshareState === "PUBLISHED").map((s) => [s.coshareType, s]));
   step("versions", { ...versions, now: versioned.map((v) => `${v.s.coshareType} ${byType.get(v.s.coshareType)?.coshareVersion}`).slice(0, 10) });
-  // A type's references to itself stay on its previous version when a new one is published;
-  // CoShare's integrity check knows the fix, and only those are applied.
+  // A type's references to itself stayed on its previous version when a new one was published,
+  // until CoShare fixed it on 2026-11-29; any its integrity check still names are repointed.
   const stale = ((await cs.call("GET", "/schemas/integrity")).json?.issues ?? []).filter((i) => i.code === "STALE_TARGET_VERSION" && bundleOf.has(i.schemaType) && i.fix?.action === "REPOINT");
   if (stale.length) {
     const fixed = await cs.write("POST", "/schemas/integrity/repair", { dryRun: false, issueIds: stale.map((i) => i.id) });
@@ -202,15 +201,14 @@ if (!cs.dry) {
 }
 step("written", t);
 
-// Every artifact not yet ACTIVE released: one just imported, and one a migration left behind.
+// Every artifact not yet ACTIVE released: an import keeps the ACTIVE it is sent with, and a
+// migration may leave one behind.
 const released = { released: 0, failed: 0 };
 for (const [type, schema] of byType) {
   if (cs.dry) break;
-  for (const a of await idsOf(type, "coshareUUID coshareState")) {
-    if (a.coshareState === "ACTIVE") continue;
-    const res = await cs.release(schema.coshareTypeUUID, a.coshareUUID, a.coshareState);
-    if (res.ok) released.released++; else { released.failed++; fail(`release ${type} ${a.coshareUUID}`, res.text); }
-  }
+  const res = await cs.release(schema.coshareTypeUUID, (await idsOf(type, "coshareUUID coshareState")).map((a) => ({ id: a.coshareUUID, state: a.coshareState })));
+  released.released += res.released;
+  for (const f of res.failed) { released.failed++; fail(`release ${type} ${f.id}`, f.text); }
 }
 step("released", released);
 

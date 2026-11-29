@@ -29,8 +29,7 @@ for (const s of S) {
   else if (!versionHolds(r.coshareVersion, s.coshareVersion)) problems.push(`schema ${s.coshareType}: ${r.coshareVersion}, sent ${s.coshareVersion}`);
   if (!r) continue;
   // The guidance for whoever writes a record, as written in the schema's two sections.
-  const g = await cs.guidance(r.coshareUUID);
-  for (const k of ["cosharePurpose", "coshareWritingRules"]) if ((g[k] ?? null) !== (s[k] ?? null)) problems.push(`schema ${s.coshareType}: ${k} ${g[k] === null ? "missing" : "differs from the bundle's"}`);
+  for (const k of ["cosharePurpose", "coshareWritingRules"]) if ((r[k] ?? null) !== (s[k] ?? null)) problems.push(`schema ${s.coshareType}: ${k} ${(r[k] ?? null) === null ? "missing" : "differs from the bundle's"}`);
 }
 for (const s of remote) if (["DRAFT", "REVIEW"].includes(s.coshareState)) problems.push(`schema ${s.coshareType}: a version in ${s.coshareState}`);
 for (const t of byType.keys()) if (!S.some((s) => s.coshareType === t)) problems.push(`schema ${t} is not in the bundle`);
