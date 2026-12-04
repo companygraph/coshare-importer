@@ -1,1 +1,1 @@
-{ "repo": "robertblust/conventions", "tag": "v1.63.0", "exclude": ["docs/superpowers", "node_modules"], "format-exclude": ["node_modules"] }
+{ "repo": "robertblust/conventions", "tag": "v1.64.0", "exclude": ["docs/superpowers", "node_modules"], "format-exclude": ["node_modules"] }
