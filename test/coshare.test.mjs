@@ -44,3 +44,9 @@ test("a release goes by state, 500 artifacts a call at most, and names each one 
   assert.equal(out.released, 501);
   assert.deepEqual(out.failed.map((f) => f.id), ["r1", "x1"]);
 });
+
+test("a schema made purgable is left out of the schemas the importer reads", async () => {
+  stub(() => ({ data: [{ coshareType: "cg_a", coshareState: "PUBLISHED" }, { coshareType: "cg_a", coshareState: "PURGABLE" }, { coshareType: "cg_b", coshareState: "ARCHIVED" }] }));
+  const got = await client({ token: "t" }).schemas();
+  assert.deepEqual(got.map((s) => [s.coshareType, s.coshareState]), [["cg_a", "PUBLISHED"], ["cg_b", "ARCHIVED"]]);
+});
