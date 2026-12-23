@@ -1,7 +1,7 @@
 // The sync's plan and its schema comparison, without a tenant.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planArtifacts, schemaDifferences, attributePlan, groupPlan, bumpOf, versionHolds, withTargets } from "../lib/sync.mjs";
+import { planArtifacts, schemaDifferences, attributePlan, groupPlan, bumpOf, versionHolds, withTargets, asNewVersion } from "../lib/sync.mjs";
 
 const art = (id, digest) => ({ coshareUUID: id, coshareType: "cg_seat", attributes: { companygraph: { address: `seats/${id}`, companygraph_digest: digest } } });
 
@@ -92,4 +92,14 @@ test("the group plan names the groups to add, remove and change", () => {
   const live = [{ coshareName: "kinds", coshareDisplayName: "Kinds", coshareDescription: "The kinds", coshareOrder: 1 }, { coshareName: "old", coshareDisplayName: "Old", coshareOrder: 2 }];
   assert.deepEqual(groupPlan(grouped, live), { added: [], removed: ["old"], changed: [] });
   assert.deepEqual(groupPlan(grouped, [{ ...live[0], coshareOrder: 3, coshareDisplayName: "Kind" }]), { added: [], removed: [], changed: [{ name: "kinds", what: ["display name", "order"] }] });
+});
+
+test("a new version imported whole takes a UUID of its own and every attribute as the tenant takes it, grouped or not", () => {
+  const schema = { coshareType: "cg_x", coshareUUID: "vocabulary-id", coshareVersion: "v0.75.0", attributes: [{ coshareName: "a" }], groups: [{ coshareName: "g", attributes: [{ coshareName: "b" }] }] };
+  const item = asNewVersion(schema, "new-uuid", (a) => ({ ...a, prepared: true }));
+  assert.equal(item.coshareUUID, "new-uuid");
+  assert.equal(item.coshareVersion, "v0.75.0");
+  assert.deepEqual(item.attributes, [{ coshareName: "a", prepared: true }]);
+  assert.deepEqual(item.groups[0].attributes, [{ coshareName: "b", prepared: true }]);
+  assert.equal(schema.coshareUUID, "vocabulary-id");
 });
