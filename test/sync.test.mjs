@@ -1,7 +1,7 @@
 // The sync's plan and its schema comparison, without a tenant.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planArtifacts, schemaDifferences, attributePlan, groupPlan, bumpOf, versionHolds, withTargets, asNewVersion } from "../lib/sync.mjs";
+import { droppedLinks, planArtifacts, schemaDifferences, attributePlan, groupPlan, bumpOf, versionHolds, withTargets, asNewVersion } from "../lib/sync.mjs";
 
 const art = (id, digest) => ({ coshareUUID: id, coshareType: "cg_seat", attributes: { companygraph: { address: `seats/${id}`, companygraph_digest: digest } } });
 
@@ -102,4 +102,16 @@ test("a new version imported whole takes a UUID of its own and every attribute a
   assert.deepEqual(item.attributes, [{ coshareName: "a", prepared: true }]);
   assert.deepEqual(item.groups[0].attributes, [{ coshareName: "b", prepared: true }]);
   assert.equal(schema.coshareUUID, "vocabulary-id");
+});
+
+test("links an attribute left behind are deleted only where the bundle's schema no longer has it", () => {
+  const issue = (id, schemaType, attributeName, more = {}) => ({ id, code: "UNDECLARED_REFERENCE_EDGES", schemaType, attributeName, alternatives: [{ action: "DELETE_EDGES" }], ...more });
+  const schemas = [{ coshareType: "cg_system", attributes: [{ coshareName: "name" }], groups: [{ coshareName: "seats", attributes: [{ coshareName: "seats" }] }] }];
+  assert.deepEqual(droppedLinks([
+    issue("gone", "cg_system", "owner"),
+    issue("kept", "cg_system", "seats"),
+    issue("foreign", "their_type", "owner"),
+    issue("other", "cg_system", "owner", { code: "STALE_TARGET_VERSION" }),
+    issue("no way", "cg_system", "operator", { alternatives: [] }),
+  ], schemas), { gone: "DELETE_EDGES" });
 });

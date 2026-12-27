@@ -16,7 +16,8 @@
 // schema is imported with conflictStrategy VERSION, which adds it to the type as a draft at the
 // version sent. Where only the mapping changed, a draft is made with a patch bump and its
 // attributes are changed in it. Either is published over the previous version, which CoShare
-// deprecates, and the type's artifacts are migrated to it one by one. The previous version is left
+// deprecates, and the type's artifacts are migrated to it one by one, any an earlier sync left on
+// an older version with them. The previous version is left
 // deprecated: archiving it removes the artifacts migrated from it (seen 2026-11-28). Every page of
 // such a type is then written again. A type the instance no longer has, or one with a
 // draft or a review left over, stops the sync.
@@ -28,9 +29,10 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { convert, report } from "../lib/convert.mjs";
 import { client } from "../lib/coshare.mjs";
-import { planArtifacts, attributePlan, groupPlan, schemaDifferences, bumpOf, versionHolds, withTargets, asNewVersion, addressOf } from "../lib/sync.mjs";
+import { planArtifacts, attributePlan, groupPlan, schemaDifferences, bumpOf, versionHolds, withTargets, asNewVersion, addressOf, droppedLinks } from "../lib/sync.mjs";
 import { flatAttributes } from "../lib/convert.mjs";
 import { writeArtifact } from "../lib/write.mjs";
+import { migrateVersion } from "../lib/migrate.mjs";
 
 const args = process.argv.slice(2);
 const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
@@ -99,17 +101,8 @@ if (added.length) {
   }
 }
 
-// Changed types: a new version each, then the type's artifacts migrated to it.
-const versions = { made: 0, migrated: 0 };
-// The artifacts each migrates from the version it holds.
-const migrate = async (s, draft, ids) => {
-  let moved = 0;
-  for (const id of ids) {
-    const m = await cs.call("POST", `/artifacts/${id}/migrate?toSchemaUUID=${draft}`, {});
-    if (m.ok && m.json?.success !== false) moved++; else fail(`migrate ${s.coshareType} ${id}`, m.json?.errorMessage ?? m.text);
-  }
-  versions.migrated += moved;
-};
+// Changed types: a new version each.
+const versions = { made: 0 };
 const publish = async (s, uuid, version) => {
   for (const t of ["submit-review", "publish"]) { const y = await cs.transition(uuid, t); if (!y.ok) { fail(`${t} ${s.coshareType} ${version}`, y.text); return false; } }
   versions.made++;
@@ -118,8 +111,7 @@ const publish = async (s, uuid, version) => {
 // A type whose unit moved: its schema imported whole as a new version at the unit's version.
 const unitMoved = versioned.filter((v) => v.moved);
 if (unitMoved.length) {
-  const sent = unitMoved.map((v) => ({ ...v, item: asNewVersion(v.s, randomUUID(), forTenant), ids: [] }));
-  for (const v of sent) v.ids = (await idsOf(v.s.coshareType)).map((a) => a.coshareUUID);
+  const sent = unitMoved.map((v) => ({ ...v, item: asNewVersion(v.s, randomUUID(), forTenant) }));
   const res = await cs.importBundle("schemas", "SCHEMA", sent.map((v) => v.item), { conflict: "VERSION" });
   if (!res.dry) {
     const items = res.json?.items ?? [];
@@ -129,13 +121,12 @@ if (unitMoved.length) {
       const uuid = res.json.uuidMapping?.[v.item.coshareUUID] ?? it.newUuid;
       const d = (await cs.call("GET", `/schemas/${uuid}`)).json;
       if (d?.coshareVersion !== v.s.coshareVersion || d?.coshareState !== "DRAFT") { fail(`new version of ${v.s.coshareType}`, `${d?.coshareVersion} ${d?.coshareState}, sent ${v.s.coshareVersion}`); continue; }
-      if (await publish(v.s, uuid, v.s.coshareVersion)) await migrate(v.s, uuid, v.ids);
+      await publish(v.s, uuid, v.s.coshareVersion);
     }
   }
 }
 // A type whose mapping alone changed: a draft with a patch bump, its attributes changed in it.
 for (const { s, live, plan } of versioned.filter((v) => !v.moved)) {
-  const ids = (await idsOf(s.coshareType)).map((a) => a.coshareUUID);
   const made = await cs.write("POST", "/schemas/versions", { basedOn: live.coshareUUID, versionBumpType: bumpOf(live.coshareVersion, s.coshareVersion) });
   if (made.dry) continue;
   if (!made.ok) { fail(`new version of ${s.coshareType}`, made.text); continue; }
@@ -167,13 +158,13 @@ for (const { s, live, plan } of versioned.filter((v) => !v.moved)) {
   const d = (await cs.call("GET", `/schemas/${draft}`)).json;
   if (d) { const e = await cs.call("PUT", `/schemas/${draft}?keepVersion=true`, { ...Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith("_"))), coshareDescription: s.coshareDescription, cosharePurpose: s.cosharePurpose, coshareWritingRules: s.coshareWritingRules }); if (!e.ok) fail(`${s.coshareType}: description and guidance`, e.text); }
   if (!ok) continue;
-  if (await publish(s, draft, made.json.coshareVersion)) await migrate(s, draft, ids);
+  await publish(s, draft, made.json.coshareVersion);
 }
 if (versioned.length || added.length) {
   await cs.write("POST", "/schemas/resolve-references", { schemaUUIDs: (await cs.schemas()).filter((x) => x.coshareType.startsWith("cg_") && x.coshareState === "PUBLISHED").map((x) => x.coshareUUID) });
   all = (await cs.schemas()).filter((s) => s.coshareType.startsWith("cg_"));
   byType = new Map(all.filter((s) => s.coshareState === "PUBLISHED").map((s) => [s.coshareType, s]));
-  step("versions", { ...versions, now: versioned.map((v) => `${v.s.coshareType} ${byType.get(v.s.coshareType)?.coshareVersion}`).slice(0, 10) });
+  step("versions", { made: versions.made, now: versioned.map((v) => `${v.s.coshareType} ${byType.get(v.s.coshareType)?.coshareVersion}`).slice(0, 10) });
   // A type's references to itself stayed on its previous version when a new one was published,
   // until CoShare fixed it on 2026-11-29; any its integrity check still names are repointed.
   const stale = ((await cs.call("GET", "/schemas/integrity")).json?.issues ?? []).filter((i) => i.code === "STALE_TARGET_VERSION" && bundleOf.has(i.schemaType) && i.fix?.action === "REPOINT");
@@ -185,6 +176,23 @@ if (versioned.length || added.length) {
   }
 }
 
+// Every artifact still on an older version of its type, after the versions made above or left by a
+// sync that stopped, migrated to the published one. One CoShare refuses stays where it is, and its
+// page is left out of the plan: the tenant's lists show the published version only, so the page
+// would look new.
+const migrated = { held: 0, moved: 0, dropped: [] };
+const rewrite = new Set(versioned.map((v) => v.s.coshareType));
+const stuck = new Set();
+for (const old of all.filter((s) => s.coshareState !== "PUBLISHED" && byType.has(s.coshareType))) {
+  const m = await migrateVersion(cs, old.coshareUUID, byType.get(old.coshareType).coshareUUID);
+  if (!m.held) continue;
+  rewrite.add(old.coshareType);
+  migrated.held += m.held; migrated.moved += m.moved;
+  migrated.dropped.push(...m.dropped.map((n) => `${old.coshareType}.${n}`));
+  for (const f of m.failed) { stuck.add(f.id); fail(`migrate ${old.coshareType} ${f.id}`, f.text); }
+}
+if (migrated.held) step("migrated", migrated);
+
 // The artifacts the tenant holds, with their digests. A type that does not have the digest yet has
 // just taken a new version, or is about to in a dry run, and every page of it is written again.
 const live = new Map();
@@ -195,7 +203,7 @@ for (const type of byType.keys()) {
   const held = grouped.length ? grouped : flat.length ? flat : await idsOf(type);
   for (const a of held) live.set(a.coshareUUID, { type, digest: a.companygraph?.companygraph_digest ?? a.companygraph_digest ?? null });
 }
-const plan = planArtifacts(r.artifacts, live, { rewrite: new Set(versioned.map((v) => v.s.coshareType)) });
+const plan = planArtifacts(r.artifacts.filter((a) => !stuck.has(a.coshareUUID)), live, { rewrite });
 step("plan", { added: plan.added.length, changed: plan.changed.length, removed: plan.removed.length, unchanged: plan.unchanged.length, pages: [...plan.added, ...plan.changed].map((a) => addressOf(a)).slice(0, 20) });
 
 // Added pages in one import, a link to a page later in the import waiting for it; then each changed
@@ -222,6 +230,17 @@ for (const a of plan.changed) {
 for (const a of plan.removed) {
   const res = await cs.write("DELETE", `/schemas/${byType.get(a.coshareType).coshareTypeUUID}/artifacts/${a.coshareUUID}?force=true`);
   if (res.ok) t.deleted++; else fail(`delete ${a.coshareType} ${a.coshareUUID}`, res.text);
+}
+// The links of a reference a new version dropped stay after the migration, and go here.
+const choices = droppedLinks((await cs.call("GET", "/schemas/integrity")).json?.issues ?? [], r.schemas);
+const issueIds = Object.keys(choices);
+if (issueIds.length) {
+  // Named under issueIds too: without them the repair takes on every issue the report has.
+  const res = await cs.write("POST", "/schemas/integrity/repair", { dryRun: false, issueIds, choices });
+  const outcome = new Map((res.json?.outcomes ?? []).map((o) => [o.issueId, o]));
+  const left = res.dry ? [] : issueIds.filter((id) => outcome.get(id)?.status !== "FIXED");
+  for (const id of left) fail(`links of a dropped attribute ${id}`, outcome.get(id)?.message ?? `${res.status} ${res.text}`);
+  step("links of dropped attributes", { attributes: issueIds.length, repaired: res.dry ? 0 : issueIds.length - left.length });
 }
 if (!cs.dry) {
   const waiting = ((await cs.call("GET", "/artifacts/unresolved-references")).json?.unresolvedReferences ?? []).filter((u) => u.refSchemaType?.startsWith("cg_"));
